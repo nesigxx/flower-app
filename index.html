@@ -12,17 +12,15 @@
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 </head>
 <body>
-<canvas id="flower" aria-label="Распускающийся цветок из текста"></canvas>
+<canvas id="flower"></canvas>
 <script>
 (() => {
   'use strict';
 
   const app = window.Telegram?.WebApp;
   if (app) {
-    for (const [method, argument] of [
-      ['ready'], ['expand'], ['setHeaderColor', '#000000'], ['setBackgroundColor', '#000000']
-    ]) {
-      try { if (typeof app[method] === 'function') app[method](argument); } catch (_) { /* Older clients may not support colors. */ }
+    for (const [m, a] of [['ready'], ['expand'], ['setHeaderColor', '#000000'], ['setBackgroundColor', '#000000']]) {
+      try { if (typeof app[m] === 'function') app[m](a); } catch (_) {}
     }
   }
 
@@ -33,70 +31,115 @@
   const fallback = 'Люблю тебя, Солнышко ';
   const supplied = new URLSearchParams(location.search).get('text');
   const phrase = supplied && supplied.trim() ? supplied : fallback;
-  const letters = Array.from(phrase).slice(0, 512);
-  const points = [];
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  let letterIndex = 0;
-  let seed = 93751;
+  const letters = Array.from(phrase);
+  const glyphs = letters.filter(c => !/\s/u.test(c));
+  if (!glyphs.length) return;
+
+  // Global char cursor keeps the phrase readable along the surface scan order.
+  let charIndex = 0;
+  const nextChar = () => glyphs[charIndex++ % glyphs.length];
+
+  let seed = 20077;
   const random = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
     return seed / 4294967296;
   };
-  const nextChar = () => letters[letterIndex++ % letters.length];
   const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+  const easeOutCubic = x => 1 - Math.pow(1 - Math.max(0, Math.min(1, x)), 3);
 
-  // Each petal is a curved, tapered surface in a local radial frame.
+  const points = [];
+
+  // ---------------------------------------------------------------------------
+  // Petal surface: a curled, tapered leaf whose spine bends outward and up.
+  // Letters are laid on the surface in a (u along spine, v across width) grid
+  // and stay inside the petal silhouette, so nothing floats free.
+  // ---------------------------------------------------------------------------
   const layers = [
-    { count: 5, length: 0.53, width: 0.25, base: 0.12, rise: 0.53, tilt: 0.30, rows: 19, cols: 9 },
-    { count: 7, length: 0.72, width: 0.34, base: 0.18, rise: 0.35, tilt: 0.18, rows: 23, cols: 11 },
-    { count: 9, length: 0.94, width: 0.42, base: 0.25, rise: 0.16, tilt: 0.05, rows: 27, cols: 13 }
+    { count: 5, length: 0.46, width: 0.19, base: 0.06, curl: 0.62, lift: 0.50, rows: 20, cols: 8 },
+    { count: 7, length: 0.70, width: 0.26, base: 0.10, curl: 0.78, lift: 0.34, rows: 26, cols: 10 },
+    { count: 9, length: 0.92, width: 0.30, base: 0.15, curl: 0.92, lift: 0.15, rows: 30, cols: 12 }
   ];
+
   layers.forEach((layer, layerIndex) => {
     for (let petal = 0; petal < layer.count; petal++) {
-      const angle = 2 * Math.PI * (petal / layer.count) + layerIndex * 0.40;
+      const baseAngle = 2 * Math.PI * (petal / layer.count) + layerIndex * 0.42;
+      const jitter = (random() - 0.5) * 0.07;
+      const angle = baseAngle + jitter;
+      const ca = Math.cos(angle), sa = Math.sin(angle);
+      const petalLength = layer.length * (0.9 + random() * 0.2);
+
       for (let row = 0; row < layer.rows; row++) {
-        const u = (row + 0.5) / layer.rows;
-        const taper = Math.pow(Math.sin(Math.PI * u), 0.65) * (0.50 + 0.50 * u);
-        for (let col = 0; col < layer.cols; col++) {
-          const v = (col + 0.5) / layer.cols * 2 - 1;
-          if (random() < 0.06) continue;
-          const side = v * layer.width * taper;
-          const radial = layer.base + layer.length * u;
-          const z = layer.rise * u + 0.12 * Math.sin(Math.PI * u) + 0.16 * v * v * taper;
+        const u = (row + 0.6) / (layer.rows + 0.2);
+        // Width profile: narrow at the base, widest at ~55%, tapering to a point.
+        const wProfile = Math.pow(Math.sin(Math.PI * Math.pow(u, 0.78)), 0.85);
+        const halfWidth = layer.width * wProfile;
+        // Spine: radial growth plus an upward curl that peaks mid-petal.
+        const radial = layer.base + petalLength * u;
+        const spineZ = layer.lift * Math.pow(u, 1.35) + 0.06 * Math.sin(Math.PI * u);
+
+        const cols = Math.max(1, Math.round(layer.cols * (0.35 + 0.65 * wProfile)));
+        for (let col = 0; col < cols; col++) {
+          const v = cols === 1 ? 0 : (col / (cols - 1)) * 2 - 1;
+          const side = v * halfWidth;
+          // Cross-section cup: edges lift off the spine plane.
+          const cup = layer.curl * v * v * halfWidth;
+
+          const x = ca * radial - sa * side;
+          const y = sa * radial + ca * side;
+          const z = spineZ + cup;
+
           points.push({
-            c: nextChar(), core: false, layer: layerIndex,
-            x: Math.cos(angle) * radial - Math.sin(angle) * side,
-            y: Math.sin(angle) * radial + Math.cos(angle) * side,
-            z, u, v, angle, tilt: layer.tilt,
-            edge: Math.abs(v),
-            scatterX: Math.cos(angle) * (0.45 + random() * 1.15) + (random() - 0.5) * 0.8,
-            scatterY: Math.sin(angle) * (0.35 + random() * 0.9) - 0.9 - random() * 0.7,
-            scatterZ: (random() - 0.5) * 1.2,
+            c: nextChar(),
+            core: false,
+            x, y, z,
+            u,
+            baseAngle,
+            // normal proxy: outward spine tangent rotated by petal angle
+            nx: ca * -Math.sin(Math.PI * u * 0.9) * 0.55 - sa * v * 0.85,
+            ny: sa * -Math.sin(Math.PI * u * 0.9) * 0.55 + ca * v * 0.85,
+            nz: 1,
+            rim: Math.abs(v),
+            tip: u,
+            scatterX: ca * (0.35 + random() * 0.7) + (random() - 0.5) * 0.5,
+            scatterY: sa * (0.30 + random() * 0.6) - 0.75 - random() * 0.55,
+            scatterZ: (random() - 0.5) * 0.9,
             phase: random() * Math.PI * 2,
-            delay: random() * 0.24
+            delay: random() * 0.18
           });
         }
       }
     }
   });
 
-  // A small domed center makes the flower readable while it opens.
-  for (let i = 0; i < 360; i++) {
-    const r = 0.20 * Math.sqrt((i + 0.5) / 360);
-    const a = i * goldenAngle;
+  // ---------------------------------------------------------------------------
+  // Dense core: spiral of sepals, gold, packed so the center never looks hollow.
+  // ---------------------------------------------------------------------------
+  const CORE_COUNT = 260;
+  for (let i = 0; i < CORE_COUNT; i++) {
+    const t = (i + 0.5) / CORE_COUNT;
+    const r = 0.19 * Math.sqrt(t);
+    const a = i * Math.PI * (3 - Math.sqrt(5));
+    const dome = 0.26 + 0.16 * Math.sqrt(Math.max(0, 1 - (r * r) / 0.036));
     points.push({
-      c: nextChar(), core: true, x: Math.cos(a) * r, y: Math.sin(a) * r,
-      z: 0.30 + 0.20 * Math.sqrt(Math.max(0, 1 - r * r / 0.04)),
-      edge: r / 0.20,
-      scatterX: (random() - 0.5) * 1.7,
-      scatterY: -0.5 - random() * 1.4,
-      scatterZ: (random() - 0.5) * 1.1,
+      c: nextChar(),
+      core: true,
+      x: Math.cos(a) * r,
+      y: Math.sin(a) * r,
+      z: dome,
+      u: t,
+      rim: r / 0.19,
+      scatterX: (random() - 0.5) * 1.2,
+      scatterY: -0.4 - random() * 1.0,
+      scatterZ: (random() - 0.5) * 0.8,
       phase: random() * Math.PI * 2,
-      delay: random() * 0.24
+      delay: random() * 0.18
     });
   }
 
-  let width = 1, height = 1, dpr = 1, scale = 1;
+  // ---------------------------------------------------------------------------
+  // Layout / DPI
+  // ---------------------------------------------------------------------------
+  let width = 1, height = 1, dpr = 1, unit = 1;
   function resize() {
     width = Math.max(1, window.innerWidth);
     height = Math.max(1, window.innerHeight);
@@ -106,89 +149,135 @@
     canvas.style.width = width + 'px';
     canvas.style.height = height + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    scale = Math.min(width, height) * 0.35;
+    unit = Math.min(width, height);
   }
   window.addEventListener('resize', resize, { passive: true });
   resize();
 
-  const palette = [];
-  function mix(a, b, t) { return Math.round(a + (b - a) * t); }
-  for (let i = 0; i < 32; i++) {
-    const t = i / 31;
-    const a = t < 0.55 ? [217, 56, 112] : [255, 133, 179];
-    const b = t < 0.55 ? [255, 133, 179] : [255, 240, 245];
-    const f = t < 0.55 ? t / 0.55 : (t - 0.55) / 0.45;
-    palette.push(`rgb(${mix(a[0], b[0], f)},${mix(a[1], b[1], f)},${mix(a[2], b[2], f)})`);
+  // ---------------------------------------------------------------------------
+  // Palette
+  // ---------------------------------------------------------------------------
+  const mix = (a, b, t) => Math.round(a + (b - a) * t);
+  const PETAL = [];
+  for (let i = 0; i < 24; i++) {
+    const t = i / 23;
+    let r, g, b;
+    if (t < 0.5) { const f = t / 0.5; r = mix(217, 255, f); g = mix(56, 133, f); b = mix(112, 179, f); }
+    else        { const f = (t - 0.5) / 0.5; r = mix(255, 255, f); g = mix(133, 240, f); b = mix(179, 245, f); }
+    PETAL.push(`rgb(${r},${g},${b})`);
   }
-  const gold = Array.from({ length: 16 }, (_, i) => {
-    const t = i / 15;
-    return `rgb(255,${mix(209, 243, t)},${mix(102, 176, t)})`;
-  });
+  const GOLD = [];
+  for (let i = 0; i < 12; i++) {
+    const t = i / 11;
+    GOLD.push(`rgb(255,${mix(200, 243, t)},${mix(95, 176, t)})`);
+  }
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+
   const projected = [];
-  const start = performance.now();
+  const t0 = performance.now();
+
   function frame(now) {
-    const time = ((now - start) / 1000) % 15;
+    const time = ((now - t0) / 1000) % 15;
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, width, height);
     if (time >= 14.5) { requestAnimationFrame(frame); return; }
 
-    const open = smooth(time / 4);
-    const visibility = smooth(time / 1.6);
-    const dissolve = smooth((time - 11) / 3.5);
-    const breath = 1 + 0.018 * Math.sin(time * 1.9);
-    const yaw = 0.32 * Math.sin(time * 0.32);
-    const pitch = -0.23 + 0.07 * Math.sin(time * 0.55);
+    const open = smooth(time / 3.6);
+    const emerge = smooth(time / 1.4);
+    const dissolve = smooth((time - 11) / 3.3);
+    const breath = 1 + 0.016 * Math.sin(time * 1.7);
+
+    // Camera: slow continuous turn + soft tilt; never fully edge-on.
+    const yaw = 0.55 * Math.sin(time * 0.26) + 0.25;
+    const pitch = -0.42 + 0.10 * Math.sin(time * 0.48);
     const cy = Math.cos(yaw), sy = Math.sin(yaw);
     const cx = Math.cos(pitch), sx = Math.sin(pitch);
+
+    const baseScale = unit * 0.46;
+    const cxScreen = width / 2;
+    const cyScreen = height * 0.5;
+
     projected.length = 0;
 
     for (const p of points) {
-      if (/\s/u.test(p.c)) continue;
-      const localDissolve = smooth((dissolve - p.delay) / (1 - p.delay));
-      const opacity = visibility * (1 - localDissolve);
-      if (opacity <= 0.005) continue;
+      const localFade = smooth((dissolve - p.delay) / (1 - p.delay));
+      const alpha = emerge * (1 - localFade);
+      if (alpha <= 0.004) continue;
 
+      // 1) Bloom: petals sweep outward from bud to open.
       let x = p.x, y = p.y, z = p.z;
       if (!p.core) {
-        const radialScale = 0.20 + 0.80 * open;
-        x *= radialScale;
-        y *= radialScale;
-        z = z * (0.35 + open * 0.65) + (1 - open) * p.u * 0.45;
+        const radial = Math.hypot(x, y);
+        const grow = 0.16 + 0.84 * open;
+        // Bud phase: everything pulled inward and upward into a tight cone.
+        const budLift = (1 - open) * (0.35 + 0.45 * p.u);
+        x *= grow;
+        y *= grow;
+        z = z * (0.25 + 0.75 * open) + budLift;
       }
+      // breathing
       x *= breath; y *= breath;
-      const turbulence = localDissolve * 0.10;
-      x += p.scatterX * localDissolve + Math.sin(time * 4 + p.phase) * turbulence;
-      y += p.scatterY * localDissolve + Math.cos(time * 3.4 + p.phase) * turbulence;
-      z += p.scatterZ * localDissolve;
 
-      const x1 = x * cy + z * sy;
-      const z1 = -x * sy + z * cy;
-      const y2 = y * cx - z1 * sx;
-      const z2 = y * sx + z1 * cx;
-      const perspective = 3.5 / (3.5 - z2);
-      const size = Math.max(5, Math.min(17, scale * 0.038 * perspective));
-      const lighting = p.core
-        ? Math.max(0, Math.min(15, Math.round((0.42 + 0.50 * (1 - p.edge)) * 15)))
-        : Math.max(0, Math.min(31, Math.round((0.25 + 0.27 * (1 - p.u) + 0.22 * Math.abs(Math.cos(p.angle - yaw)) + 0.28 * p.edge) * 31)));
+      // 2) Scatter on dissolve
+      const sc = localFade;
+      const turb = sc * 0.07;
+      x += p.scatterX * sc + Math.sin(time * 3.6 + p.phase) * turb;
+      y += p.scatterY * sc + Math.cos(time * 3.0 + p.phase) * turb;
+      z += p.scatterZ * sc;
+
+      // 3) Rotate Y then X
+      const rx =  x * cy + z * sy;
+      const rz = -x * sy + z * cy;
+      const ry =  y * cx - rz * sx;
+      const rz2 = y * sx + rz * cx;
+
+      // 4) Perspective
+      const perv = 3.2 / (3.2 - rz2);
+      if (perv <= 0.1) continue;
+
+      const sxp = cxScreen + rx * baseScale * perv;
+      const syp = cyScreen + ry * baseScale * perv;
+
+      // 5) Size: compact, uniform-ish; slight depth growth.
+      const fontSize = Math.max(4, Math.min(15, unit * 0.028 * perv));
+
+      // 6) Shading
+      let shade;
+      if (p.core) {
+        shade = 0.45 + 0.5 * (1 - p.rim);
+      } else {
+        const diff = Math.max(0, (p.nx * 0.4 + p.ny * 0.4 + p.nz * 0.55));
+        const rim = p.rim * p.rim * 0.28;
+        const tipGlow = p.tip * 0.14;
+        shade = Math.min(1, 0.35 + diff * 0.45 + rim + tipGlow);
+      }
+      const level = Math.max(0, Math.min(
+        (p.core ? GOLD.length : PETAL.length) - 1,
+        Math.round(shade * ((p.core ? GOLD.length : PETAL.length) - 1))
+      ));
+
       projected.push({
-        x: width / 2 + x1 * scale * perspective,
-        y: height / 2 + y2 * scale * perspective,
-        z: z2, size, opacity, c: p.c,
-        color: p.core ? gold[lighting] : palette[lighting]
+        x: sxp, y: syp,
+        z: rz2,
+        size: fontSize,
+        a: alpha,
+        c: p.c,
+        color: p.core ? GOLD[level] : PETAL[level]
       });
     }
 
     projected.sort((a, b) => a.z - b.z);
-    for (const p of projected) {
-      ctx.globalAlpha = p.opacity;
+    for (let i = 0; i < projected.length; i++) {
+      const p = projected[i];
+      ctx.globalAlpha = p.a;
       ctx.fillStyle = p.color;
-      ctx.font = `${p.size.toFixed(1)}px monospace`;
+      ctx.font = p.size.toFixed(1) + 'px monospace';
       ctx.fillText(p.c, p.x, p.y);
     }
     ctx.globalAlpha = 1;
+
     requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
