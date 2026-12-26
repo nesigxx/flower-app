@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#000000">
+  <title>Цветок</title>
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #000; }
+    canvas { display: block; width: 100%; height: 100%; }
+  </style>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+</head>
+<body>
+<canvas id="flower" aria-label="Распускающийся цветок из текста"></canvas>
+<script>
+(() => {
+  'use strict';
+
+  const app = window.Telegram?.WebApp;
+  if (app) {
+    for (const [method, argument] of [
+      ['ready'], ['expand'], ['setHeaderColor', '#000000'], ['setBackgroundColor', '#000000']
+    ]) {
+      try { if (typeof app[method] === 'function') app[method](argument); } catch (_) { /* Older clients may not support colors. */ }
+    }
+  }
+
+  const canvas = document.getElementById('flower');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) return;
+
+  const fallback = 'Люблю тебя, Солнышко ';
+  const supplied = new URLSearchParams(location.search).get('text');
+  const phrase = supplied && supplied.trim() ? supplied : fallback;
+  const letters = Array.from(phrase).slice(0, 512);
+  const points = [];
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  let letterIndex = 0;
+  let seed = 93751;
+  const random = () => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  const nextChar = () => letters[letterIndex++ % letters.length];
+  const smooth = x => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+
+  // Each petal is a curved, tapered surface in a local radial frame.
+  const layers = [
+    { count: 5, length: 0.53, width: 0.25, base: 0.12, rise: 0.53, tilt: 0.30, rows: 19, cols: 9 },
+    { count: 7, length: 0.72, width: 0.34, base: 0.18, rise: 0.35, tilt: 0.18, rows: 23, cols: 11 },
+    { count: 9, length: 0.94, width: 0.42, base: 0.25, rise: 0.16, tilt: 0.05, rows: 27, cols: 13 }
+  ];
+  layers.forEach((layer, layerIndex) => {
+    for (let petal = 0; petal < layer.count; petal++) {
+      const angle = 2 * Math.PI * (petal / layer.count) + layerIndex * 0.40;
+      for (let row = 0; row < layer.rows; row++) {
+        const u = (row + 0.5) / layer.rows;
+        const taper = Math.pow(Math.sin(Math.PI * u), 0.65) * (0.50 + 0.50 * u);
+        for (let col = 0; col < layer.cols; col++) {
+          const v = (col + 0.5) / layer.cols * 2 - 1;
+          if (random() < 0.06) continue;
+          const side = v * layer.width * taper;
+          const radial = layer.base + layer.length * u;
+          const z = layer.rise * u + 0.12 * Math.sin(Math.PI * u) + 0.16 * v * v * taper;
+          points.push({
+            c: nextChar(), core: false, layer: layerIndex,
+            x: Math.cos(angle) * radial - Math.sin(angle) * side,
+            y: Math.sin(angle) * radial + Math.cos(angle) * side,
+            z, u, v, angle, tilt: layer.tilt,
+            edge: Math.abs(v),
+            scatterX: Math.cos(angle) * (0.45 + random() * 1.15) + (random() - 0.5) * 0.8,
+            scatterY: Math.sin(angle) * (0.35 + random() * 0.9) - 0.9 - random() * 0.7,
+            scatterZ: (random() - 0.5) * 1.2,
+            phase: random() * Math.PI * 2,
+            delay: random() * 0.24
+          });
+        }
+      }
+    }
+  });
+
+  // A small domed center makes the flower readable while it opens.
+  for (let i = 0; i < 360; i++) {
+    const r = 0.20 * Math.sqrt((i + 0.5) / 360);
+    const a = i * goldenAngle;
+    points.push({
+      c: nextChar(), core: true, x: Math.cos(a) * r, y: Math.sin(a) * r,
+      z: 0.30 + 0.20 * Math.sqrt(Math.max(0, 1 - r * r / 0.04)),
+      edge: r / 0.20,
+      scatterX: (random() - 0.5) * 1.7,
+      scatterY: -0.5 - random() * 1.4,
+      scatterZ: (random() - 0.5) * 1.1,
+      phase: random() * Math.PI * 2,
+      delay: random() * 0.24
+    });
+  }
+
+  let width = 1, height = 1, dpr = 1, scale = 1;
+  function resize() {
+    width = Math.max(1, window.innerWidth);
+    height = Math.max(1, window.innerHeight);
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    canvas.style.width = width + 'px';
+    canvas.style.height = height + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    scale = Math.min(width, height) * 0.35;
+  }
+  window.addEventListener('resize', resize, { passive: true });
+  resize();
+
+  const palette = [];
+  function mix(a, b, t) { return Math.round(a + (b - a) * t); }
+  for (let i = 0; i < 32; i++) {
+    const t = i / 31;
+    const a = t < 0.55 ? [217, 56, 112] : [255, 133, 179];
+    const b = t < 0.55 ? [255, 133, 179] : [255, 240, 245];
+    const f = t < 0.55 ? t / 0.55 : (t - 0.55) / 0.45;
+    palette.push(`rgb(${mix(a[0], b[0], f)},${mix(a[1], b[1], f)},${mix(a[2], b[2], f)})`);
+  }
+  const gold = Array.from({ length: 16 }, (_, i) => {
+    const t = i / 15;
+    return `rgb(255,${mix(209, 243, t)},${mix(102, 176, t)})`;
+  });
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const projected = [];
+  const start = performance.now();
+  function frame(now) {
+    const time = ((now - start) / 1000) % 15;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, width, height);
+    if (time >= 14.5) { requestAnimationFrame(frame); return; }
+
+    const open = smooth(time / 4);
+    const visibility = smooth(time / 1.6);
+    const dissolve = smooth((time - 11) / 3.5);
+    const breath = 1 + 0.018 * Math.sin(time * 1.9);
+    const yaw = 0.32 * Math.sin(time * 0.32);
+    const pitch = -0.23 + 0.07 * Math.sin(time * 0.55);
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cx = Math.cos(pitch), sx = Math.sin(pitch);
+    projected.length = 0;
+
+    for (const p of points) {
+      if (/\s/u.test(p.c)) continue;
+      const localDissolve = smooth((dissolve - p.delay) / (1 - p.delay));
+      const opacity = visibility * (1 - localDissolve);
+      if (opacity <= 0.005) continue;
+
+      let x = p.x, y = p.y, z = p.z;
+      if (!p.core) {
+        const radialScale = 0.20 + 0.80 * open;
+        x *= radialScale;
+        y *= radialScale;
+        z = z * (0.35 + open * 0.65) + (1 - open) * p.u * 0.45;
+      }
+      x *= breath; y *= breath;
+      const turbulence = localDissolve * 0.10;
+      x += p.scatterX * localDissolve + Math.sin(time * 4 + p.phase) * turbulence;
+      y += p.scatterY * localDissolve + Math.cos(time * 3.4 + p.phase) * turbulence;
+      z += p.scatterZ * localDissolve;
+
+      const x1 = x * cy + z * sy;
+      const z1 = -x * sy + z * cy;
+      const y2 = y * cx - z1 * sx;
+      const z2 = y * sx + z1 * cx;
+      const perspective = 3.5 / (3.5 - z2);
+      const size = Math.max(5, Math.min(17, scale * 0.038 * perspective));
+      const lighting = p.core
+        ? Math.max(0, Math.min(15, Math.round((0.42 + 0.50 * (1 - p.edge)) * 15)))
+        : Math.max(0, Math.min(31, Math.round((0.25 + 0.27 * (1 - p.u) + 0.22 * Math.abs(Math.cos(p.angle - yaw)) + 0.28 * p.edge) * 31)));
+      projected.push({
+        x: width / 2 + x1 * scale * perspective,
+        y: height / 2 + y2 * scale * perspective,
+        z: z2, size, opacity, c: p.c,
+        color: p.core ? gold[lighting] : palette[lighting]
+      });
+    }
+
+    projected.sort((a, b) => a.z - b.z);
+    for (const p of projected) {
+      ctx.globalAlpha = p.opacity;
+      ctx.fillStyle = p.color;
+      ctx.font = `${p.size.toFixed(1)}px monospace`;
+      ctx.fillText(p.c, p.x, p.y);
+    }
+    ctx.globalAlpha = 1;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

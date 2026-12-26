@@ -1,0 +1,8 @@
+# Rust build artifacts
+/target
+Cargo.lock
+
+# OS noise
+Thumbs.db
+desktop.ini
+.DS_Store
